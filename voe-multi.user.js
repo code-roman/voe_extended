@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         VOE: мої адреси
 // @namespace    voe-multi
-// @version      1.0.1
+// @version      1.0.2
 // @description  Зведені графіки відключень для кількох адрес/рахунків + підсвітка змін з минулого перегляду
 // @match        https://disconnection.voe.com.ua/*
 // @updateURL    https://raw.githubusercontent.com/code-roman/voe_extended/main/voe-multi.user.js
@@ -141,6 +141,8 @@
         key: t.listnum != null ? String(t.listnum) : '#' + i,
         listnum: t.listnum,
         empty: !!t.empty,
+        // reserve: 1 — адреса тимчасово живиться за резервною схемою (сайт пише «Ви заживлені по тимчасовій резервній схемі»)
+        reserve: Number(t.reserve) === 1,
         // type: 3 — все гаразд, 1 — застосування ГПВ, 2 — аварійне. from/to («20:00 2026.11.03») поки лише зберігаємо.
         message: t.message && t.message.title
           ? {type: [1, 2].includes(Number(t.message.type)) ? Number(t.message.type) : 3, title: t.message.title, from: t.message.from || '', to: t.message.to || ''}
@@ -173,6 +175,8 @@
         out.push({table: t.key, queue: [bt.key, t.key]});
       }
       if (!bt) continue;
+      // Перехід на резервну схему і назад. Знімки, збережені до появи поля, не порівнюємо, щоб не було хибної «зміни»
+      if ('reserve' in bt && bt.reserve !== t.reserve) out.push({table: t.key, reserve: t.reserve});
       for (const d of t.days) {
         if (isPastDay(d.date)) continue;
         const bd = bt.days.find(x => x.date === d.date);
@@ -187,6 +191,13 @@
 
   function applySnapshot(e, snap) {
     const st = store.snaps[e.id] || (store.snaps[e.id] = {});
+    // База, збережена до появи поля reserve: беремо його з останніх даних, інакше перехід на резервну схему загубиться
+    if (st.base && st.curr) {
+      st.base.tables.forEach(bt => {
+        const ct = st.curr.tables.find(x => x.key === bt.key);
+        if (!('reserve' in bt) && ct && 'reserve' in ct) bt.reserve = ct.reserve;
+      });
+    }
     if (st.base) {
       // Непрочитані зміни вже є — тримаємо стару базу, щоб зміни накопичувались
       if (!computeChanges(st.base, snap).length) {
@@ -431,11 +442,17 @@
     const fmt = rs => rs.map(([s, x]) => hm(s) + '–' + hm(x)).join(', ');
     return h('div', {class: 'vm-changes'},
       h('div', {class: 'vm-changes-head'},
-        h('strong', null, 'Графік змінився'),
+        h('strong', null, changes.every(c => c.reserve != null) ? 'Змінилась схема живлення' : 'Графік змінився'),
         h('span', {class: 'vm-desc'}, ` (помічено ${when(st.changedAt)}, порівняно з даними від ${when(st.base.at)})`),
         h('button', {class: 'vm-btn small', onclick: () => acknowledge(e)}, 'Бачу')),
       h('ul', null, changes.map(c => h('li', null,
-        c.queue ? 'черга змінилась: ' + c.queue[0] + ' → ' + c.queue[1] : [
+        c.queue ? 'черга змінилась: ' + c.queue[0] + ' → ' + c.queue[1] :
+        c.reserve != null ? [
+          multiTable ? h('b', null, 'черга ' + c.table + ': ') : null,
+          c.reserve
+            ? h('span', {class: 'vm-txt-add'}, 'живлення переведено на тимчасову резервну схему')
+            : h('span', {class: 'vm-txt-rem'}, 'живлення повернуто на звичайну схему'),
+        ] : [
           h('b', null, (multiTable ? 'черга ' + c.table + ', ' : '') + c.date + ': '),
           c.added.length ? h('span', {class: 'vm-txt-add'}, 'нові відключення ' + fmt(c.added)) : null,
           c.added.length && c.removed.length ? '; ' : null,
@@ -462,14 +479,15 @@
         h('button', {class: 'vm-btn small', title: 'Видалити', onclick: () => removeEntry(e)}, '×')));
 
     const card = h('div', {class: 'vm-card'}, head);
-    // Другий рядок: статус від VOE (зелений / жовтий ГПВ / червоний аварійне) + відлік до зміни стану
+    // Другий рядок: статус від VOE (зелений / жовтий ГПВ / червоний аварійне; червоний також «резервна схема», як на сайті) + відлік до зміни стану
     if (snap) {
       snap.tables.forEach(t => {
         const s = status(t);
         const m = t.message;
-        if (!m && !s) return;
+        if (!m && !s && !t.reserve) return;
         card.append(h('div', {class: 'vm-status'},
           multiTable ? h('span', {class: 'vm-desc'}, t.key + ':') : null,
+          t.reserve ? h('span', {class: 'vm-chip m2', title: 'Ви заживлені по тимчасовій резервній схемі'}, 'тимчасова резервна схема') : null,
           m ? h('span', {class: 'vm-chip m' + m.type}, m.title) : null,
           s ? h('span', {class: 'vm-chip ' + (s.off ? 'm3' : 'm1')}, s.text) : null));
       });
