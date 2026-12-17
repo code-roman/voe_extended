@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VOE: мої адреси — локальний перегляд</title>
+<style>
+  body{margin:0;padding:24px;background:#f2f4f7;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+  .wrap{max-width:960px;margin:0 auto}
+  .voe-form-card{background:#fff;border-radius:16px;padding:16px 18px;color:#667085;font-size:13px}
+</style>
+</head>
+<body>
+<!--
+  Локальний перегляд панелі скрипта без сайту ВОЕ і без розширення.
+  Тут лише мінімум, без якого скрипт не стартує: форма #gpvForm у .voe-form-card,
+  заглушки GM_getValue/GM_setValue і підставна відповідь /api/search.php.
+  Дані умовні й рахуються від сьогоднішньої дати. Відкривати через локальний сервер:
+  python -m http.server 8765 --bind 127.0.0.1 (конфіг preview у .claude/launch.json),
+  далі http://127.0.0.1:8765/dev/preview.html
+-->
+<div class="wrap">
+  <div class="voe-form-card">
+    <form id="gpvForm"><input type="hidden" name="csrf" value="preview"></form>
+    Тут на сайті форма пошуку ВОЕ.
+  </div>
+</div>
+
+<script>
+  // Відрізки хвилин доби для кожної умовної адреси: [початок, кінець, рівень] (2 — заплановано, 3 — застосовано)
+  const h = x => x * 60;
+  const SCHEDULES = {
+    home: {listnum: '3.1', days: [
+      [[h(8), h(12), 3], [h(18), h(20.5), 2]],
+      [[h(6), h(10), 2], [h(14), h(18), 2]],
+    ]},
+    cottage: {listnum: '4.2', days: [
+      [[h(10), h(14), 3], [h(20), h(24), 2]],
+      [[0, h(2.5), 2], [h(12), h(16), 2], [h(20), h(24), 2]],
+    ]},
+    office: {listnum: '1.2', days: [
+      [[0, h(16.5), 3]],
+      [],
+    ]},
+    // Аварійне на завтра 13:00–17:00 поверх 2 год планового (сума має бути 2 год) + шумовий хвостик 23:59–24:00
+    shop: {listnum: '2.1', emergency: [1, 13, 17], days: [
+      [[h(4), h(6), 2], [1439, 1440, 2]],
+      [[h(14), h(16), 2]],
+    ]},
+  };
+  const ENTRIES = [
+    {id: 'p1', name: 'Дім', type: 'account', value: 'home'},
+    {id: 'p2', name: 'Дача', type: 'account', value: 'cottage'},
+    {id: 'p3', name: 'Офіс', type: 'account', value: 'office'},
+    {id: 'p4', name: 'Магазин', type: 'account', value: 'shop'},
+  ];
+
+  let stored = {entries: ENTRIES, snaps: {}};
+  window.GM_getValue = (k, def) => JSON.parse(JSON.stringify(stored ?? def));
+  window.GM_setValue = (k, v) => { stored = JSON.parse(JSON.stringify(v)); };
+
+  const WD = ['Нд', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+  const pad = n => String(n).padStart(2, '0');
+  function row(date, ranges) {
+    const cells = Array.from({length: 24}, (_, hr) => ({
+      segments: ranges.flatMap(([s, e, level]) => {
+        const a = Math.max(s, hr * 60), b = Math.min(e, hr * 60 + 60);
+        return b > a ? [{start: (a - hr * 60) / 0.6, size: (b - a) / 0.6, level}] : [];
+      }),
+    }));
+    return {label: WD[date.getDay()] + ' ' + pad(date.getDate()) + '.' + pad(date.getMonth() + 1), cells};
+  }
+
+  const realFetch = window.fetch;
+  window.fetch = async (url, opts) => {
+    if (!String(url).endsWith('/api/search.php')) return realFetch(url, opts);
+    // Для адрес, доданих уже в перегляді, підставних даних немає — віддаємо порожній графік
+    const sch = SCHEDULES[opts.body.get('value')] || {listnum: '?', days: []};
+    const today = new Date();
+    const dayAt = i => new Date(today.getFullYear(), today.getMonth(), today.getDate() + i);
+    const rows = sch.days.map((ranges, i) => row(dayAt(i), ranges));
+    // Формат як в API: «13:00 2026.12.18»
+    const voeTime = (d, hr) => pad(hr) + ':00 ' + d.getFullYear() + '.' + pad(d.getMonth() + 1) + '.' + pad(d.getDate());
+    const em = sch.emergency;
+    const message = em ? {type: 2, title: 'Аварійне відключення', from: voeTime(dayAt(em[0]), em[1]), to: voeTime(dayAt(em[0]), em[2])} : null;
+    const body = {ok: true, tables: [{listnum: sch.listnum, empty: !rows.length, reserve: 0, message, rows}]};
+    return new Response(JSON.stringify(body), {headers: {'Content-Type': 'application/json'}});
+  };
+</script>
+<script>
+  // Мітка часу в адресі — щоб після правки скрипта не брався старий з кешу браузера
+  document.write('<script src="../voe-multi.user.js?t=' + Date.now() + '"><\/script>');
+</script>
+</body>
+</html>
