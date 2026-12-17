@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         VOE: мої адреси
 // @namespace    voe-multi
-// @version      1.0.2
+// @version      1.0.3
 // @description  Зведені графіки відключень для кількох адрес/рахунків + підсвітка змін з минулого перегляду
 // @match        https://disconnection.voe.com.ua/*
 // @updateURL    https://raw.githubusercontent.com/code-roman/voe_extended/main/voe-multi.user.js
@@ -419,7 +419,11 @@
       const c = ch.find(x => x.date === d.date) || {};
       const isToday = d.date === todayKey;
       const emDay = emergencyOnDay(em, d.date);
-      grid.append(h('div', {class: 'vm-day' + (isToday ? ' today' : '')}, d.label));
+      // Сума планових відключень за всю добу (аварійне і шумові хвостики не враховуємо) — щоб порівнювати адреси без підрахунку клітинок.
+      // Нуль не пишемо, але рядок лишаємо (нерозривний пробіл), щоб висота рядків сітки не стрибала.
+      const offMin = toMask(d.ranges.filter(([s, e]) => e - s >= MIN_CHANGE_MIN)).reduce((a, b) => a + b, 0);
+      grid.append(h('div', {class: 'vm-day' + (isToday ? ' today' : ''), title: offMin ? 'Усього планових відключень за добу' : null},
+        d.label, h('span', {class: 'vm-day-sum'}, offMin ? dur(offMin * 60000) : '\u00a0')));
       for (let hr = 0; hr < 24; hr++) {
         const h0 = hr * 60;
         const cell = h('div', {class: 'vm-cell' + (isToday && hr < Math.floor(nowMin / 60) ? ' past' : '')});
@@ -535,7 +539,8 @@
       h('span', null, h('i', {class: 'vm-off l4'}), 'завершено'),
       h('span', null, h('i', {class: 'vm-off l2 vm-added-demo'}), 'нове з минулого разу'),
       h('span', null, h('i', {class: 'vm-removed'}), 'скасовано'),
-      h('span', null, h('i', {class: 'vm-emergency'}), 'аварійне')),
+      h('span', null, h('i', {class: 'vm-emergency'}), 'аварійне'),
+      h('span', null, 'під датою — усього планових відключень за добу')),
     h('div', {class: 'vm-add'},
       nameInput,
       h('button', {class: 'vm-btn primary', onclick: () => addCurrent(nameInput, addMsg)}, 'Додати поточний пошук'),
@@ -570,10 +575,11 @@
 .vm-chip.m1{background:#fffaeb;color:#93370d;border-color:#fedf89}
 .vm-chip.m2{background:#fef3f2;color:#b42318;border-color:#fecdca}
 .vm-tools{margin-left:auto;display:flex;align-items:center;gap:6px}
-.vm-grid{display:grid;grid-template-columns:62px repeat(24,minmax(0,1fr));gap:2px;margin-top:8px;font-size:11px}
+.vm-grid{display:grid;grid-template-columns:66px repeat(24,minmax(0,1fr));gap:2px;margin-top:8px;font-size:11px}
 .vm-hd{text-align:center;color:#667085}
 .vm-day{font-weight:600;white-space:nowrap;align-self:center;font-size:12px}
 .vm-day.today{color:#175cd3}
+.vm-day-sum{display:block;font-weight:500;font-size:11px;color:#475467;font-variant-numeric:tabular-nums}
 .vm-cell{position:relative;height:22px;background:#f2f4f7;border-radius:3px;overflow:hidden}
 .vm-cell.past{opacity:.5}
 .vm-cell i{position:absolute;top:0;bottom:0}
