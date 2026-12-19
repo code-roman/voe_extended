@@ -1,0 +1,89 @@
+name: Bump userscript version
+
+# Tampermonkey offers an update only when @version grows, so every push to main
+# that changes the script without touching @version gets a patch bump here.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0 # the state before the push must be available for comparison
+
+      # No loop: pushes made with GITHUB_TOKEN do not start workflows, and the
+      # bot's commit changes @version, so a run on it would do nothing anyway.
+      # No concurrency group: it drops older pending runs and could lose a bump.
+      - name: Bump the patch number if the push did not change @version
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          file=voe-multi.user.js
+
+          version_at() {
+            git show "$1:$file" |
+              awk '{ sub(/\r$/, "") } $1 == "//" && $2 == "@version" && !v { v = $3 } END { print v }'
+          }
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          # After a force push the old commit is not in the history of main.
+          git cat-file -e "$BEFORE^{commit}" 2>/dev/null || git fetch --quiet origin "$BEFORE"
+
+          # Compare with the current tip of main, not with the pushed commit: if
+          # another push lands meanwhile, our push is rejected and we look again.
+          for attempt in 1 2 3 4 5; do
+            git fetch --quiet origin main || { sleep "$attempt"; continue; }
+            git reset --quiet --hard origin/main
+
+            if git diff --quiet "$BEFORE" HEAD -- "$file"; then
+              echo "$file did not change, nothing to do."
+              exit 0
+            fi
+
+            old=$(version_at "$BEFORE")
+            current=$(version_at HEAD)
+            if [[ -z $current ]]; then
+              echo "::error file=$file::No @version line found."
+              exit 1
+            fi
+            if [[ ! $current =~ ^([0-9]+\.[0-9]+)\.([0-9]+)$ ]]; then
+              echo "::error file=$file::Unsupported @version '$current', expected MAJOR.MINOR.PATCH."
+              exit 1
+            fi
+            next="${BASH_REMATCH[1]}.$((10#${BASH_REMATCH[2]} + 1))"
+
+            if [[ $old != "$current" ]]; then
+              # For example, a revert of a manual bump: users would never get this script.
+              if [[ $(printf '%s\n' "$old" "$current" | sort -V | tail -n 1) != "$current" ]]; then
+                echo "::error file=$file::@version went down: $old -> $current. Raise it above $old by hand."
+                exit 1
+              fi
+              echo "@version already changed: $old -> $current, nothing to do."
+              exit 0
+            fi
+
+            sed -i -E "s|^([[:space:]]*//[[:space:]]+@version[[:space:]]+)${current//./\\.}|\1$next|" "$file"
+            git commit --quiet -m "Bump version to $next" -- "$file"
+            # The lease rejects the push if main is no longer the commit we started from.
+            if git push --quiet --force-with-lease="main:$(git rev-parse origin/main)" origin HEAD:main; then
+              echo "Bumped @version: $current -> $next."
+              exit 0
+            fi
+            echo "Push failed (attempt $attempt), checking main again."
+            sleep "$attempt"
+          done
+
+          echo "::error::Could not push the version bump to main."
+          exit 1
